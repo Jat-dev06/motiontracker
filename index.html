@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Motion Tracker</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #111820;
+    --panel-2: #0e141b;
+    --border: #1e2a36;
+    --text: #d7e2ec;
+    --dim: #7d93a8;
+    --accent: #33e0a1;
+    --warn: #ffb347;
+    --alert: #ff5c5c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 600px at 20% -10%, rgba(51,224,161,.06), transparent 60%),
+      radial-gradient(1000px 500px at 100% 0%, rgba(90,140,255,.05), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+    min-height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 22px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(14,20,27,.8);
+    backdrop-filter: blur(6px);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header img { width: 34px; height: 34px; }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: 3px; text-transform: uppercase; }
+  header .rec {
+    display: flex; align-items: center; gap: 8px;
+    margin-left: auto; font-size: 12px; color: var(--dim);
+  }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #3a4a5a;
+  }
+  .dot.live { background: var(--alert); box-shadow: 0 0 8px var(--alert); animation: pulse 1.2s infinite; }
+  .dot.armed { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  main {
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    gap: 18px;
+    padding: 18px 22px;
+    max-width: 1400px;
+    margin: 0 auto;
+  }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .panel h2 {
+    margin: 0; padding: 10px 14px;
+    font-size: 12px; letter-spacing: 2px; text-transform: uppercase;
+    color: var(--dim);
+    border-bottom: 1px solid var(--border);
+    background: var(--panel-2);
+  }
+  .stage { position: relative; background: #05080b; aspect-ratio: 16/9; }
+  .stage video, .stage canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover;
+  }
+  #overlay { z-index: 2; }
+  .stage .scanline {
+    position: absolute; left: 0; right: 0; height: 2px; z-index: 3;
+    background: linear-gradient(90deg, transparent, rgba(51,224,161,.35), transparent);
+    animation: scan 4s linear infinite;
+    pointer-events: none;
+  }
+  @keyframes scan { from { top: 0; } to { top: 100%; } }
+  .corner {
+    position: absolute; width: 22px; height: 22px; z-index: 3;
+    border-color: rgba(51,224,161,.7); border-style: solid; border-width: 0;
+    pointer-events: none;
+  }
+  .corner.tl { top: 10px; left: 10px; border-top-width: 2px; border-left-width: 2px; }
+  .corner.tr { top: 10px; right: 10px; border-top-width: 2px; border-right-width: 2px; }
+  .corner.bl { bottom: 10px; left: 10px; border-bottom-width: 2px; border-left-width: 2px; }
+  .corner.br { bottom: 10px; right: 10px; border-bottom-width: 2px; border-right-width: 2px; }
+
+  .stage-msg {
+    position: absolute; inset: 0; z-index: 4;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; text-align: center; padding: 20px;
+    background: rgba(5,8,11,.85);
+    color: var(--dim); font-size: 13px;
+  }
+  .stage-msg button {
+    font: inherit; font-size: 13px;
+    background: var(--accent); color: #04160e;
+    border: none; padding: 10px 22px; border-radius: 8px;
+    cursor: pointer; letter-spacing: 1px;
+  }
+  .stage-msg button:hover { filter: brightness(1.1); }
+  .stage-msg .err { color: var(--alert); }
+
+  .hud {
+    position: absolute; left: 12px; top: 12px; z-index: 4;
+    display: flex; flex-direction: column; gap: 4px;
+    font-size: 11px; color: var(--accent);
+    text-shadow: 0 1px 2px #000;
+    pointer-events: none;
+  }
+  .hud .time { color: var(--text); }
+
+  .controls { padding: 14px; display: flex; flex-direction: column; gap: 14px; }
+  .ctl { display: flex; flex-direction: column; gap: 6px; }
+  .ctl label { font-size: 11px; color: var(--dim); letter-spacing: 1px; display: flex; justify-content: space-between; }
+  .ctl label b { color: var(--accent); font-weight: normal; }
+  input[type=range] {
+    -webkit-appearance: none; appearance: none;
+    height: 4px; border-radius: 2px; background: #223140; outline: none;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--accent); cursor: pointer;
+    box-shadow: 0 0 6px rgba(51,224,161,.6);
+  }
+  .toggles { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    font: inherit; font-size: 11px; letter-spacing: 1px;
+    background: transparent; color: var(--dim);
+    border: 1px solid var(--border); border-radius: 20px;
+    padding: 6px 12px; cursor: pointer; transition: all .15s;
+  }
+  .chip.on { color: #04160e; background: var(--accent); border-color: var(--accent); }
+  .chip:hover { border-color: var(--accent); color: var(--accent); }
+  .chip.on:hover { color: #04160e; }
+
+  .meter { height: 8px; background: #0a1016; border-radius: 4px; overflow: hidden; }
+  .meter i {
+    display: block; height: 100%; width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--warn) 70%, var(--alert));
+    transition: width .1s linear;
+  }
+
+  aside { display: flex; flex-direction: column; gap: 18px; }
+  #log {
+    height: 280px; overflow-y: auto; padding: 10px 14px;
+    font-size: 11px; line-height: 1.7;
+  }
+  #log .ev { display: flex; gap: 8px; }
+  #log .ev .t { color: var(--dim); flex-shrink: 0; }
+  #log .ev.start { color: var(--warn); }
+  #log .ev.stop  { color: var(--dim); }
+  #log .ev.alert { color: var(--alert); }
+  #log .empty { color: var(--dim); }
+  .side-row { display: flex; justify-content: space-between; padding: 8px 14px; font-size: 12px; }
+  .side-row b { color: var(--accent); font-weight: normal; }
+  footer {
+    text-align: center; color: var(--dim); font-size: 11px;
+    padding: 10px 0 24px;
+  }
+  .flash { animation: flash .5s; }
+  @keyframes flash { 0% { box-shadow: 0 0 0 2px var(--alert) inset; } 100% { box-shadow: none; } }
+
+  /* suspicious movement */
+  .warning {
+    position: absolute; left: 50%; top: 16%; transform: translateX(-50%);
+    z-index: 5;
+    display: flex; align-items: center; gap: 10px;
+    background: rgba(255,92,92,.14);
+    border: 1px solid var(--alert);
+    color: var(--alert);
+    font-size: 14px; letter-spacing: 2px;
+    padding: 10px 18px; border-radius: 8px;
+    text-shadow: 0 0 8px rgba(255,92,92,.6);
+    box-shadow: 0 0 24px rgba(255,92,92,.25);
+    animation: blink 1s steps(2, start) infinite;
+    pointer-events: none;
+  }
+  .warning .ic { font-size: 20px; }
+  .warning[hidden] { display: none; }
+  @keyframes blink { 50% { opacity: .35; } }
+  .stage.suspect { outline: 2px solid var(--alert); outline-offset: -2px; }
+  .dot.susp { background: var(--alert); box-shadow: 0 0 10px var(--alert); animation: pulse .6s infinite; }
+  #log .ev.susp { color: var(--alert); font-weight: bold; }
+
+  /* digit / code tracking */
+  .digit-wrap { display: flex; gap: 14px; padding: 14px; align-items: center; }
+  .digit-out {
+    width: 92px; height: 92px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 52px; color: var(--accent);
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+  }
+  .digit-out.hot { color: var(--warn); border-color: var(--warn); }
+  .digit-side { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .code-label { font-size: 10px; color: var(--dim); letter-spacing: 2px; }
+  .code-out { display: flex; gap: 6px; flex-wrap: wrap; min-height: 28px; }
+  .code-out i {
+    font-style: normal; min-width: 22px; text-align: center;
+    font-size: 16px; color: var(--accent);
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px;
+    padding: 2px 6px;
+  }
+  .code-out i.empty { color: #3a4a5a; }
+  .digit-hint { padding: 0 14px 14px; font-size: 10px; color: var(--dim); line-height: 1.6; }
+  #log .ev.digit { color: #5ac8ff; }
+</style>
+</head>
+<body>
+
+<header>
+  <img src="assets/icon.svg" alt="">
+  <h1>Motion Tracker</h1>
+  <div class="rec">
+    <span id="stateLabel">STANDBY</span>
+    <span class="dot" id="stateDot"></span>
+  </div>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Feed &mdash; frame differencing</h2>
+    <div class="stage" id="stage">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="overlay"></canvas>
+      <div class="warning" id="warnBox" hidden><span class="ic">⚠</span> SUSPICIOUS ACTIVITY</div>
+      <div class="scanline"></div>
+      <div class="corner tl"></div><div class="corner tr"></div>
+      <div class="corner bl"></div><div class="corner br"></div>
+      <div class="hud">
+        <span class="time" id="hudTime">--:--:--</span>
+        <span id="hudFps">0 FPS</span>
+        <span id="hudMotion">MOTION 0%</span>
+      </div>
+      <div class="stage-msg" id="startMsg">
+        <span>CAMERA OFFLINE</span>
+        <button id="startBtn">▶ START TRACKING</button>
+        <span class="err" id="errMsg" hidden></span>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="ctl">
+        <label>SENSITIVITY <b id="sensVal">25%</b></label>
+        <input type="range" id="sens" min="1" max="100" value="25">
+      </div>
+      <div class="ctl">
+        <label>MOTION LEVEL <b id="lvlVal">0%</b></label>
+        <div class="meter"><i id="meterFill"></i></div>
+      </div>
+      <div class="ctl">
+        <label>SUSPICION DELAY <b id="susVal">3s</b></label>
+        <input type="range" id="sus" min="1" max="10" value="3">
+      </div>
+      <div class="toggles">
+        <button class="chip on" id="tglOverlay">MOTION PIXELS</button>
+        <button class="chip on" id="tglBox">BOUNDING BOX</button>
+        <button class="chip" id="tglHeat">HEATMAP</button>
+        <button class="chip" id="tglAlarm">ALARM BEEP</button>
+        <button class="chip" id="tglNotify">NOTIFY ME</button>
+        <button class="chip" id="tglDigit">DIGIT TRACK</button>
+        <button class="chip on" id="tglGrid">GRID</button>
+      </div>
+    </div>
+  </section>
+
+  <aside>
+    <div class="panel">
+      <h2>Statistics</h2>
+      <div class="side-row"><span>State</span><b id="stState">STANDBY</b></div>
+      <div class="side-row"><span>Motion events</span><b id="stEvents">0</b></div>
+      <div class="side-row"><span>Current streak</span><b id="stStreak">0.0s</b></div>
+      <div class="side-row"><span>Longest streak</span><b id="stLongest">0.0s</b></div>
+      <div class="side-row"><span>Peak level</span><b id="stPeak">0%</b></div>
+      <div class="side-row"><span>Camera</span><b id="stCam">—</b></div>
+    </div>
+    <div class="panel">
+      <h2>Digit / code tracking</h2>
+      <div class="digit-wrap">
+        <div class="digit-out" id="digitOut">—</div>
+        <div class="digit-side">
+          <div class="code-label">CODE BUFFER</div>
+          <div class="code-out" id="codeOut"></div>
+          <button class="chip" id="btnClearCode">CLEAR CODE</button>
+        </div>
+      </div>
+      <div class="digit-hint">Enable DIGIT TRACK, then trace a number (0–9) in the air with one finger. Recognized digits build a code sequence.</div>
+    </div>
+    <div class="panel">
+      <h2>Event log</h2>
+      <div id="log"><div class="empty">// waiting for events…</div></div>
+    </div>
+  </aside>
+</main>
+
+<footer>all processing runs locally in your browser — no video ever leaves this device</footer>
+
+<script>
+/* RECOGNIZER-START */
+// $1-style unistroke digit recognizer: resample -> normalize -> template match.
+(function () {
+  const N = 64;
+
+  // digit templates as polylines in a unit square (x right, y down)
+  const DIGIT_PATHS = {
+    '0': [[0.50,0.03],[0.82,0.15],[0.97,0.50],[0.82,0.85],[0.50,0.97],[0.18,0.85],[0.03,0.50],[0.18,0.15],[0.50,0.03]],
+    '1': [[0.40,0.05],[0.40,0.95]],
+    '2': [[0.15,0.28],[0.35,0.08],[0.60,0.06],[0.80,0.20],[0.82,0.40],[0.20,0.95],[0.90,0.95]],
+    '3': [[0.20,0.08],[0.55,0.05],[0.80,0.20],[0.78,0.42],[0.55,0.50],[0.80,0.60],[0.78,0.82],[0.55,0.95],[0.25,0.92],[0.12,0.75]],
+    '4': [[0.65,0.05],[0.12,0.62],[0.92,0.62],[0.65,0.05],[0.65,0.95]],
+    '5': [[0.85,0.05],[0.22,0.05],[0.20,0.45],[0.60,0.48],[0.82,0.62],[0.75,0.85],[0.45,0.96],[0.18,0.85]],
+    '6': [[0.85,0.05],[0.35,0.55],[0.22,0.85],[0.45,0.97],[0.72,0.85],[0.68,0.65],[0.42,0.58],[0.25,0.68]],
+    '7': [[0.10,0.10],[0.88,0.08],[0.40,0.95]],
+    '8': [[0.50,0.05],[0.78,0.18],[0.65,0.42],[0.35,0.58],[0.22,0.82],[0.50,0.95],[0.78,0.82],[0.65,0.58],[0.35,0.42],[0.22,0.18],[0.50,0.05]],
+    '9': [[0.75,0.42],[0.60,0.10],[0.30,0.08],[0.12,0.28],[0.35,0.45],[0.75,0.42],[0.72,0.72],[0.50,0.92],[0.25,0.88]],
+  };
+
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+  function pathLength(pts) {
+    let L = 0;
+    for (let i = 1; i < pts.length; i++) L += dist(pts[i - 1], pts[i]);
+    return L;
+  }
+
+  function resample(pts, n) {
+    const I = pathLength(pts) / (n - 1);
+    if (!isFinite(I) || I <= 0) return null;
+    let D = 0;
+    const out = [pts[0]];
+    const src = pts.map(p => ({ x: p.x, y: p.y }));
+    for (let i = 1; i < src.length; i++) {
+      const d = dist(src[i - 1], src[i]);
+      if (D + d >= I && d > 0) {
+        const t = (I - D) / d;
+        const q = { x: src[i - 1].x + t * (src[i].x - src[i - 1].x), y: src[i - 1].y + t * (src[i].y - src[i - 1].y) };
+        out.push(q);
+        src.splice(i, 0, q);
+        D = 0;
+      } else {
+        D += d;
+      }
+    }
+    while (out.length < n) out.push(src[src.length - 1]);
+    return out.slice(0, n);
+  }
+
+  function normalize(pts) {
+    // translate centroid of the bounding box to (0.5,0.5), uniform scale by the larger side
+    // (aspect preserved so a thin '1' isn't distorted)
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+    }
+    const w = Math.max(maxX - minX, 1e-6), h = Math.max(maxY - minY, 1e-6);
+    const s = Math.max(w, h);
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+    return pts.map(p => ({ x: 0.5 + (p.x - cx) / s, y: 0.5 + (p.y - cy) / s }));
+  }
+
+  // densify a polyline into N evenly spaced points
+  function buildTemplate(path) {
+    const pts = path.map(p => ({ x: p[0], y: p[1] }));
+    const dense = [];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const d = dist(a, b);
+      const steps = Math.max(2, Math.round(d * N * 2));
+      for (let s = 0; s < steps; s++) {
+        dense.push({ x: a.x + (b.x - a.x) * s / steps, y: a.y + (b.y - a.y) * s / steps });
+      }
+    }
+    dense.push(pts[pts.length - 1]);
+    return normalize(resample(dense, N));
+  }
+
+  const TEMPLATES = Object.entries(DIGIT_PATHS).map(([digit, path]) => ({ digit, pts: buildTemplate(path) }));
+
+  function meanDist(a, b) {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += dist(a[i], b[i]);
+    return s / a.length;
+  }
+
+  // points: [{x,y}] normalized 0..1 — returns {digit, score} or {digit:null, score}
+  window.recognizeDigit = function (points) {
+    if (!points || points.length < 2) return { digit: null, score: 1 };
+    let norm = normalize(resample(points, N));
+    if (!norm) return { digit: null, score: 1 };
+    let best = { digit: null, score: Infinity };
+    for (const t of TEMPLATES) {
+      const fwd = meanDist(norm, t.pts);
+      const rev = meanDist(norm.slice().reverse(), t.pts);
+      const s = Math.min(fwd, rev);
+      if (s < best.score) best = { digit: t.digit, score: s };
+    }
+    const CUTOFF = 0.20; // mean per-point distance in the unit square
+    return best.score <= CUTOFF ? best : { digit: null, score: best.score };
+  };
+})();
+/* RECOGNIZER-END */
+</script>
+<script>
+(() => {
+  const video    = document.getElementById('video');
+  const overlay  = document.getElementById('overlay');
+  const octx     = overlay.getContext('2d');
+  const work     = document.createElement('canvas');
+  const wctx     = work.getContext('2d', { willReadFrequently: true });
+
+  const state = {
+    running: false,
+    motion: false,
+    sens: 0.25,          // pixel-diff threshold multiplier
+    level: 0,
+    peak: 0,
+    events: 0,
+    streakStart: 0,
+    streakLongest: 0,
+    showPixels: true,
+    showBox: true,
+    showHeat: false,
+    alarm: false,
+    grid: true,
+    fps: 0,
+    fpsFrames: 0,
+    fpsTime: 0,
+    alarmOsc: null,
+    heat: null,          // heatmap canvas
+    prevGray: null,      // Uint8 grayscale of previous frame
+    suspect: false,      // suspicious-movement flag
+    suspectDelay: 3,     // seconds of motion before it counts as suspicious
+    notify: false,       // system notifications on suspicion
+    quietFrames: 0,      // consecutive frames with no motion (grace counter)
+    digitMode: false,    // trace numbers in the air and recognize them
+    stroke: [],          // current pen path (normalized 0..1 points)
+    strokeStart: 0,
+    centroid: null,      // centroid of changed pixels this frame
+    code: [],            // recognized digits so far
+  };
+
+  // ---------- UI refs ----------
+  const $ = id => document.getElementById(id);
+  const els = {
+    startMsg: $('startMsg'), startBtn: $('startBtn'), errMsg: $('errMsg'),
+    stage: $('stage'), stateLabel: $('stateLabel'), stateDot: $('stateDot'),
+    hudTime: $('hudTime'), hudFps: $('hudFps'), hudMotion: $('hudMotion'),
+    sens: $('sens'), sensVal: $('sensVal'), lvlVal: $('lvlVal'), meterFill: $('meterFill'),
+    tglOverlay: $('tglOverlay'), tglBox: $('tglBox'), tglHeat: $('tglHeat'),
+    tglAlarm: $('tglAlarm'), tglGrid: $('tglGrid'),
+    stState: $('stState'), stEvents: $('stEvents'), stStreak: $('stStreak'),
+    stLongest: $('stLongest'), stPeak: $('stPeak'), stCam: $('stCam'),
+    log: $('log'), sus: $('sus'), susVal: $('susVal'),
+    warnBox: $('warnBox'), tglNotify: $('tglNotify'),
+    digitOut: $('digitOut'), codeOut: $('codeOut'), btnClearCode: $('btnClearCode'), tglDigit: $('tglDigit'),
+  };
+
+  // ---------- controls ----------
+  els.sens.addEventListener('input', () => {
+    state.sens = els.sens.value / 100;
+    els.sensVal.textContent = els.sens.value + '%';
+  });
+
+  els.sus.addEventListener('input', () => {
+    state.suspectDelay = +els.sus.value;
+    els.susVal.textContent = els.sus.value + 's';
+  });
+
+  els.tglNotify.addEventListener('click', async () => {
+    if (!('Notification' in window)) {
+      els.tglNotify.textContent = 'NOTIFY: N/A';
+      return;
+    }
+    if (!state.notify && Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') return; // stay off if refused
+    }
+    if (Notification.permission !== 'granted') {
+      els.tglNotify.textContent = 'NOTIFY: BLOCKED';
+      return;
+    }
+    state.notify = !state.notify;
+    els.tglNotify.classList.toggle('on', state.notify);
+  });
+
+  const bindToggle = (btn, key) => {
+    btn.addEventListener('click', () => {
+      state[key] = !state[key];
+      btn.classList.toggle('on', state[key]);
+      if (btn === els.tglAlarm && !state[key]) stopAlarm();
+    });
+  };
+  bindToggle(els.tglOverlay, 'showPixels');
+  bindToggle(els.tglBox, 'showBox');
+  bindToggle(els.tglHeat, 'showHeat');
+  bindToggle(els.tglAlarm, 'alarm');
+  bindToggle(els.tglGrid, 'grid');
+  bindToggle(els.tglDigit, 'digitMode');
+  els.tglDigit.addEventListener('click', () => {
+    state.stroke = [];
+    if (state.digitMode) logEvent('digit', 'digit tracking on — trace a number 0–9 in the air with one finger');
+  });
+  els.btnClearCode.addEventListener('click', () => {
+    state.code = [];
+    renderCode();
+    logEvent('digit', 'code buffer cleared');
+  });
+
+  els.startBtn.addEventListener('click', start);
+  addEventListener('keydown', e => {
+    if (e.key === ' ' && !state.running && document.activeElement !== els.sens) {
+      e.preventDefault(); start();
+    }
+  });
+
+  // ---------- camera ----------
+  async function start() {
+    els.errMsg.hidden = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+      const track = stream.getVideoTracks()[0];
+      const s = track.getSettings();
+      els.stCam.textContent = `${s.width}×${s.height}`;
+      state.running = true;
+      els.startMsg.style.display = 'none';
+      setState('ARMED', 'armed');
+      logEvent('start', 'camera online — tracking armed');
+      requestAnimationFrame(loop);
+    } catch (err) {
+      els.errMsg.hidden = false;
+      els.errMsg.textContent = err.name === 'NotAllowedError'
+        ? 'camera permission denied — allow access and try again'
+        : `camera error: ${err.message || err.name}`;
+    }
+  }
+
+  function setState(label, dotClass) {
+    els.stateLabel.textContent = label;
+    els.stState.textContent = label;
+    els.stateDot.className = 'dot' + (dotClass ? ' ' + dotClass : '');
+  }
+
+  // ---------- detection ----------
+  function detect(now) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw) return;
+
+    const W = 160, H = Math.max(2, Math.round(W * vh / vw / 2) * 2); // low-res sampling grid
+    if (work.width !== W || work.height !== H) {
+      work.width = W; work.height = H;
+      state.prevGray = null; // grid size changed — old frame no longer comparable
+    }
+    wctx.drawImage(video, 0, 0, W, H);
+    const data = wctx.getImageData(0, 0, W, H).data;
+
+    const n = W * H;
+    const gray = state.grayBuf && state.grayBuf.length === n ? state.grayBuf : (state.grayBuf = new Uint8Array(n));
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      gray[i] = (data[p] * 3 + data[p + 1] * 6 + data[p + 2]) >> 3;
+    }
+
+    let changed = 0;
+    let minX = W, minY = H, maxX = -1, maxY = -1;
+    let cxSum = 0, cySum = 0;
+
+    const prev = state.prevGray;
+    if (prev && prev.length === n) {
+      const thresh = 8 + Math.round(state.sens * 56); // higher sensitivity → lower threshold
+      for (let y = 0; y < H; y++) {
+        const row = y * W;
+        for (let x = 0; x < W; x++) {
+          const i = row + x;
+          const d = Math.abs(gray[i] - prev[i]);
+          if (d > thresh) {
+            changed++;
+            if (state.digitMode) { cxSum += x; cySum += y; }
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (state.showHeat && state.heat) {
+              const hx = (x / W) * state.heat.width | 0;
+              const hy = (y / H) * state.heat.height | 0;
+              const hp = (hy * state.heat.width + hx) * 4;
+              const hd = state.heatData;
+              hd[hp + 3] = Math.min(255, hd[hp + 3] + 24);
+            }
+          }
+        }
+      }
+    }
+    state.level = changed / n; // 0..1 fraction of changed pixels
+    state.centroid = (state.digitMode && changed > 0)
+      ? { x: (cxSum / changed + 0.5) / W, y: (cySum / changed + 0.5) / H }
+      : null;
+    if (state.level > state.peak) {
+      state.peak = state.level;
+      els.stPeak.textContent = Math.round(state.peak * 100) + '%';
+    }
+
+    const hasMotion = changed > n * 0.005; // at least 0.5% of pixels changed
+    const GRACE = 10; // consecutive quiet frames before motion officially ends (bridges camera frame gaps)
+    if (hasMotion) {
+      state.quietFrames = 0;
+    } else if (state.motion && state.quietFrames < GRACE) {
+      state.quietFrames++;
+    }
+    const stillTracking = state.motion && (!hasMotion ? state.quietFrames < GRACE : true);
+
+    if (hasMotion && !state.motion) {
+      state.motion = true;
+      state.streakStart = now;
+      state.events++;
+      els.stEvents.textContent = state.events;
+      setState('TRACKING', 'live');
+      logEvent('start', `motion detected (${(state.level * 100).toFixed(1)}% of frame)`);
+      els.stage.classList.remove('flash'); void els.stage.offsetWidth; els.stage.classList.add('flash');
+      if (state.digitMode) { state.stroke = [{ x: state.centroid.x, y: state.centroid.y }]; state.strokeStart = now; }
+    } else if (state.motion && !stillTracking) {
+      const dur = (now - state.streakStart) / 1000;
+      state.motion = false;
+      if (dur > state.streakLongest) {
+        state.streakLongest = dur;
+        els.stLongest.textContent = dur.toFixed(1) + 's';
+      }
+      if (state.suspect) {
+        logEvent('susp', `suspicious movement ended — lasted ${dur.toFixed(1)}s`);
+      }
+      state.suspect = false;
+      els.warnBox.hidden = true;
+      els.stage.classList.remove('suspect');
+      setState('ARMED', 'armed');
+      logEvent('stop', `motion ended — lasted ${dur.toFixed(1)}s`);
+      stopAlarm();
+      // digit recognition at stroke end
+      if (state.digitMode && state.stroke.length >= 12 && now - state.strokeStart > 300) {
+        const r = recognizeDigit(state.stroke);
+        if (r.digit) {
+          els.digitOut.textContent = r.digit;
+          els.digitOut.classList.add('hot');
+          setTimeout(() => els.digitOut.classList.remove('hot'), 900);
+          state.code.push(r.digit);
+          renderCode();
+          logEvent('digit', `digit ${r.digit} recognized — match ${(100 - r.score * 100).toFixed(0)}%`);
+          if (state.code.length >= 8) {
+            logEvent('digit', `code entered: ${state.code.join(' ')}`);
+            state.code = [];
+          }
+        } else {
+          els.digitOut.textContent = '?';
+          logEvent('digit', 'gesture not recognized as a digit');
+        }
+      }
+      state.stroke = [];
+    }
+    if (state.motion) {
+      els.stStreak.textContent = ((now - state.streakStart) / 1000).toFixed(1) + 's';
+      if (state.alarm) startAlarm();
+      // suspicion: sustained motion beyond the delay, or very intense motion (skipped in digit mode — writing is intentional motion)
+      if (!state.digitMode && !state.suspect && ((now - state.streakStart) / 1000 >= state.suspectDelay || state.level > 0.15)) {
+        setSuspicious(true, now);
+      }
+      if (state.digitMode && state.centroid) state.stroke.push({ x: state.centroid.x, y: state.centroid.y });
+    }
+
+    // raw diff mask for overlay drawing (gray is reused next frame, so copy it)
+    if (state.showPixels) {
+      if (!state.mask || state.mask.length !== n) state.mask = new Uint8Array(n);
+      const old = state.prevGray;
+      if (old && old.length === n) {
+        const thresh = 8 + Math.round(state.sens * 56);
+        for (let i = 0; i < n; i++) state.mask[i] = Math.abs(gray[i] - old[i]) > thresh ? 1 : 0;
+      }
+    }
+    state.prevGray = gray.slice();
+
+    // motion box in normalized coords for the renderer
+    state.box = (maxX >= 0 && changed > n * 0.0005)
+      ? { x0: minX / W, y0: minY / H, x1: (maxX + 1) / W, y1: (maxY + 1) / H }
+      : null;
+  }
+
+  // ---------- suspicion ----------
+  function setSuspicious(on, now) {
+    state.suspect = true;
+    els.warnBox.hidden = false;
+    els.stage.classList.add('suspect');
+    const dur = ((now - state.streakStart) / 1000).toFixed(1);
+    const why = state.level > 0.15 ? 'intense movement' : `movement for ${dur}s`;
+    setState('⚠ SUSPICIOUS', 'susp');
+    logEvent('susp', `suspicious ${why} — level ${(state.level * 100).toFixed(1)}%`);
+    els.stage.classList.remove('flash'); void els.stage.offsetWidth; els.stage.classList.add('flash');
+    if (state.notify) {
+      try {
+        const n = new Notification('Motion Tracker — Suspicious Activity', {
+          body: `Suspicious ${why} detected at ${new Date().toLocaleTimeString()}.`,
+          tag: 'motion-suspicious',
+        });
+        n.onclick = () => { window.focus(); n.close(); };
+      } catch { /* notifications unavailable */ }
+    }
+  }
+
+  // ---------- heatmap ----------
+  function ensureHeat() {
+    if (!state.showHeat) { state.heat = null; return; }
+    if (state.heat && state.heat.width === overlay.width && state.heat.height === overlay.height) return;
+    const c = document.createElement('canvas');
+    c.width = overlay.width; c.height = overlay.height;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, c.width, c.height);
+    state.heat = c;
+    state.heatCtx = ctx;
+    state.heatData = ctx.getImageData(0, 0, c.width, c.height).data;
+  }
+
+  function renderHeat(t) {
+    const hd = state.heatData;
+    if (!hd) return;
+    const len = hd.length;
+    for (let i = 3; i < len; i += 4) {
+      const a = hd[i];
+      if (a > 0) {
+        // decay
+        hd[i] = a > 3 ? a - 3 : 0;
+        // color ramp: alpha → green→orange→red
+        const v = a / 255;
+        if (v < 0.5) {
+          hd[i - 3] = 40; hd[i - 2] = Math.round(100 + v * 2 * 155); hd[i - 1] = Math.round(224 - v * 2 * 160);
+        } else {
+          hd[i - 3] = Math.round(40 + (v - .5) * 2 * 200); hd[i - 2] = 100; hd[i - 1] = 30;
+        }
+      }
+    }
+    state.heatCtx.putImageData(new ImageData(hd, state.heat.width, state.heat.height), 0, 0);
+    octx.globalAlpha = 0.9;
+    octx.drawImage(state.heat, 0, 0, overlay.width, overlay.height);
+    octx.globalAlpha = 1;
+  }
+
+  // ---------- alarm ----------
+  function startAlarm() {
+    if (state.alarmOsc) return;
+    try {
+      state.actx = state.actx || new (window.AudioContext || window.webkitAudioContext)();
+      const osc = state.actx.createOscillator();
+      const gain = state.actx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = 880;
+      gain.gain.value = 0.04;
+      osc.connect(gain).connect(state.actx.destination);
+      osc.start();
+      state.alarmOsc = osc;
+    } catch { /* audio unavailable */ }
+  }
+  function stopAlarm() {
+    if (state.alarmOsc) {
+      try { state.alarmOsc.stop(); } catch {}
+      state.alarmOsc = null;
+    }
+  }
+
+  // ---------- render ----------
+  function render() {
+    const vw = overlay.width, vh = overlay.height;
+    octx.clearRect(0, 0, vw, vh);
+
+    if (state.showHeat) renderHeat();
+
+    // motion mask cells
+    if (state.showPixels && state.mask && state.box) {
+      const W = work.width, H = work.height;
+      const cw = vw / W, ch = vh / H;
+      octx.fillStyle = 'rgba(51,224,161,0.55)';
+      for (let y = 0; y < H; y++) {
+        const row = y * W;
+        for (let x = 0; x < W; x++) {
+          if (state.mask[row + x]) {
+            octx.fillRect(x * cw, y * ch, Math.ceil(cw), Math.ceil(ch));
+          }
+        }
+      }
+    }
+
+    // bounding box
+    if (state.showBox && state.box) {
+      const b = state.box;
+      const x = b.x0 * vw, y = b.y0 * vh;
+      const w = (b.x1 - b.x0) * vw, h = (b.y1 - b.y0) * vh;
+      octx.strokeStyle = state.motion ? '#ffb347' : '#33e0a1';
+      octx.lineWidth = 2;
+      octx.strokeRect(x, y, w, h);
+      octx.font = '11px monospace';
+      octx.fillStyle = octx.strokeStyle;
+      octx.fillText('TARGET', x, Math.max(12, y - 6));
+      // crosshair
+      octx.globalAlpha = 0.35;
+      octx.beginPath();
+      octx.moveTo(x + w / 2 - 10, y + h / 2); octx.lineTo(x + w / 2 + 10, y + h / 2);
+      octx.moveTo(x + w / 2, y + h / 2 - 10); octx.lineTo(x + w / 2, y + h / 2 + 10);
+      octx.stroke();
+      octx.globalAlpha = 1;
+    }
+
+    // traced digit stroke trail
+    if (state.digitMode && state.stroke.length > 1) {
+      octx.strokeStyle = 'rgba(90,200,255,0.9)';
+      octx.lineWidth = 3;
+      octx.lineCap = 'round';
+      octx.beginPath();
+      octx.moveTo(state.stroke[0].x * vw, state.stroke[0].y * vh);
+      for (let i = 1; i < state.stroke.length; i++) octx.lineTo(state.stroke[i].x * vw, state.stroke[i].y * vh);
+      octx.stroke();
+      const tip = state.stroke[state.stroke.length - 1];
+      octx.fillStyle = '#5ac8ff';
+      octx.beginPath();
+      octx.arc(tip.x * vw, tip.y * vh, 5, 0, Math.PI * 2);
+      octx.fill();
+    }
+
+    // grid
+    if (state.grid) {
+      octx.strokeStyle = 'rgba(125,147,168,0.12)';
+      octx.lineWidth = 1;
+      octx.beginPath();
+      for (let i = 1; i < 8; i++) {
+        octx.moveTo(vw / 8 * i, 0); octx.lineTo(vw / 8 * i, vh);
+      }
+      for (let i = 1; i < 5; i++) {
+        octx.moveTo(0, vh / 5 * i); octx.lineTo(vw, vh / 5 * i);
+      }
+      octx.stroke();
+    }
+  }
+
+  // ---------- log ----------
+  function logEvent(kind, msg) {
+    const empty = els.log.querySelector('.empty');
+    if (empty) empty.remove();
+    const t = new Date().toLocaleTimeString();
+    const div = document.createElement('div');
+    div.className = 'ev ' + kind;
+    div.innerHTML = `<span class="t">${t}</span><span>${msg}</span>`;
+    els.log.prepend(div);
+    while (els.log.children.length > 100) els.log.lastChild.remove();
+  }
+
+  // ---------- digit / code UI ----------
+  function renderCode() {
+    els.codeOut.innerHTML = '';
+    for (let i = 0; i < 8; i++) {
+      const s = document.createElement('i');
+      if (state.code[i]) s.textContent = state.code[i];
+      else { s.textContent = '·'; s.className = 'empty'; }
+      els.codeOut.appendChild(s);
+    }
+  }
+  renderCode();
+
+  // ---------- main loop ----------
+  function loop(now) {
+    if (!state.running) return;
+
+    // fps
+    state.fpsFrames++;
+    if (now - state.fpsTime > 500) {
+      state.fps = state.fpsFrames * 1000 / (now - state.fpsTime);
+      state.fpsFrames = 0;
+      state.fpsTime = now;
+    }
+
+    ensureHeat();
+    detect(now);
+    render();
+
+    // HUD
+    const d = new Date();
+    els.hudTime.textContent = d.toLocaleTimeString();
+    els.hudFps.textContent = state.fps.toFixed(0) + ' FPS';
+    const pct = Math.min(100, Math.round(state.level * 100 * 4)); // amplify small fractions
+    els.hudMotion.textContent = 'MOTION ' + pct + '%';
+    els.hudMotion.style.color = state.motion ? '#ffb347' : '#33e0a1';
+    els.lvlVal.textContent = pct + '%';
+    els.meterFill.style.width = pct + '%';
+
+    requestAnimationFrame(loop);
+  }
+
+  // resize overlay with the stage
+  function fit() {
+    const r = els.stage.getBoundingClientRect();
+    overlay.width = Math.round(r.width * devicePixelRatio) || 640;
+    overlay.height = Math.round(r.height * devicePixelRatio) || 360;
+    if (state.heat) state.heat = null; // rebuild heatmap at new size
+  }
+  new ResizeObserver(fit).observe(els.stage);
+  fit();
+})();
+</script>
+</body>
+</html>
