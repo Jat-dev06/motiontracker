@@ -215,6 +215,16 @@
   .code-out i.empty { color: #3a4a5a; }
   .digit-hint { padding: 0 14px 14px; font-size: 10px; color: var(--dim); line-height: 1.6; }
   #log .ev.digit { color: #5ac8ff; }
+  #handStatus { color: var(--accent); }
+
+  /* alert clip gallery */
+  .clip-list { padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; max-height: 300px; overflow-y: auto; }
+  .clip-item .cap { font-size: 10px; color: var(--dim); margin-bottom: 4px; }
+  .clip-list video {
+    width: 100%; display: block; border-radius: 8px;
+    background: #000; border: 1px solid var(--border);
+  }
+  .clip-list .empty { color: var(--dim); font-size: 11px; }
 </style>
 </head>
 <body>
@@ -268,6 +278,8 @@
         <button class="chip" id="tglHeat">HEATMAP</button>
         <button class="chip" id="tglAlarm">ALARM BEEP</button>
         <button class="chip" id="tglNotify">NOTIFY ME</button>
+        <button class="chip on" id="tglVoice">VOICE</button>
+        <button class="chip on" id="tglClips">CLIPS</button>
         <button class="chip" id="tglDigit">DIGIT TRACK</button>
         <button class="chip on" id="tglGrid">GRID</button>
       </div>
@@ -294,7 +306,11 @@
           <button class="chip" id="btnClearCode">CLEAR CODE</button>
         </div>
       </div>
-      <div class="digit-hint">Enable DIGIT TRACK, then trace a number (0–9) in the air with one finger. Recognized digits build a code sequence.</div>
+      <div class="digit-hint">Enable DIGIT TRACK, then write a number (0–9) in the air with your index finger — MediaPipe hand tracking follows your fingertip (curl the finger to end a digit). Falls back to frame-difference if unavailable. <span id="handStatus"></span></div>
+    </div>
+    <div class="panel">
+      <h2>Alert clips</h2>
+      <div class="clip-list" id="clipList"><div class="empty">// clips appear here when suspicious motion is detected</div></div>
     </div>
     <div class="panel">
       <h2>Event log</h2>
@@ -303,7 +319,7 @@
   </aside>
 </main>
 
-<footer>all processing runs locally in your browser — no video ever leaves this device</footer>
+<footer>all processing runs locally in your browser — no video ever leaves this device (the hand-tracking model is fetched once from a CDN)</footer>
 
 <script>
 /* RECOGNIZER-START */
@@ -411,6 +427,42 @@
 })();
 /* RECOGNIZER-END */
 </script>
+<script type="module">
+// MediaPipe hand landmarker, loaded lazily from CDN — no build step, nothing installed.
+window.HandTracker = {
+  landmarker: null,
+  lastTs: 0,
+  async init() {
+    if (this.landmarker) return true;
+    const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const vision = await import(base);
+    const fileset = await vision.FilesetResolver.forVisionTasks(base + '/wasm');
+    const opts = delegate => ({
+      baseOptions: {
+        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+        delegate,
+      },
+      runningMode: 'VIDEO',
+      numHands: 1,
+    });
+    try {
+      this.landmarker = await vision.HandLandmarker.createFromOptions(fileset, opts('GPU'));
+    } catch {
+      this.landmarker = await vision.HandLandmarker.createFromOptions(fileset, opts('CPU'));
+    }
+    return !!this.landmarker;
+  },
+  detect(video, tsMs) {
+    if (!this.landmarker || tsMs <= this.lastTs) return null;
+    this.lastTs = tsMs;
+    let res;
+    try { res = this.landmarker.detectForVideo(video, tsMs); } catch { return { ok: false }; }
+    if (!res || !res.landmarks || !res.landmarks.length) return { ok: false };
+    const lm = res.landmarks[0];
+    return { ok: true, lm, tip: { x: lm[8].x, y: lm[8].y } };
+  },
+};
+</script>
 <script>
 (() => {
   const video    = document.getElementById('video');
@@ -448,6 +500,13 @@
     strokeStart: 0,
     centroid: null,      // centroid of changed pixels this frame
     code: [],            // recognized digits so far
+    voice: true,         // spoken announcements (Web Speech API)
+    clips: true,         // record evidence clips when suspicious motion fires
+    handReady: false,    // MediaPipe hand landmarker loaded
+    handLoading: false,
+    handLm: null,        // latest 21 hand landmarks (normalized 0..1)
+    handLost: 0,         // consecutive frames with no hand detected
+    lastWrite: 0,        // last timestamp the fingertip was "writing"
   };
 
   // ---------- UI refs ----------
@@ -464,6 +523,7 @@
     log: $('log'), sus: $('sus'), susVal: $('susVal'),
     warnBox: $('warnBox'), tglNotify: $('tglNotify'),
     digitOut: $('digitOut'), codeOut: $('codeOut'), btnClearCode: $('btnClearCode'), tglDigit: $('tglDigit'),
+    tglVoice: $('tglVoice'), tglClips: $('tglClips'), clipList: $('clipList'), handStatus: $('handStatus'),
   };
 
   // ---------- controls ----------
@@ -507,9 +567,25 @@
   bindToggle(els.tglAlarm, 'alarm');
   bindToggle(els.tglGrid, 'grid');
   bindToggle(els.tglDigit, 'digitMode');
+  bindToggle(els.tglVoice, 'voice');
+  els.tglVoice.addEventListener('click', () => {
+    if (!state.voice && 'speechSynthesis' in window) { try { speechSynthesis.cancel(); } catch {} }
+  });
+  bindToggle(els.tglClips, 'clips');
+  els.tglClips.addEventListener('click', () => {
+    if (state.clips) {
+      setupClips(); // re-arm if the camera is already running
+    } else {
+      clip.pending = null; clip.buffer = [];
+      if (clip.recorder) { try { clip.recorder.stop(); } catch {} clip.recorder = null; }
+    }
+  });
   els.tglDigit.addEventListener('click', () => {
     state.stroke = [];
-    if (state.digitMode) logEvent('digit', 'digit tracking on — trace a number 0–9 in the air with one finger');
+    if (state.digitMode) {
+      logEvent('digit', 'digit tracking on — write a number 0–9 in the air with your index finger');
+      initHand();
+    }
   });
   els.btnClearCode.addEventListener('click', () => {
     state.code = [];
@@ -541,6 +617,8 @@
       els.startMsg.style.display = 'none';
       setState('ARMED', 'armed');
       logEvent('start', 'camera online — tracking armed');
+      setupClips();
+      if (state.digitMode) initHand();
       requestAnimationFrame(loop);
     } catch (err) {
       els.errMsg.hidden = false;
@@ -631,7 +709,7 @@
       setState('TRACKING', 'live');
       logEvent('start', `motion detected (${(state.level * 100).toFixed(1)}% of frame)`);
       els.stage.classList.remove('flash'); void els.stage.offsetWidth; els.stage.classList.add('flash');
-      if (state.digitMode) { state.stroke = [{ x: state.centroid.x, y: state.centroid.y }]; state.strokeStart = now; }
+      if (state.digitMode && !state.handReady && state.centroid) { state.stroke = [{ x: state.centroid.x, y: state.centroid.y }]; state.strokeStart = now; }
     } else if (state.motion && !stillTracking) {
       const dur = (now - state.streakStart) / 1000;
       state.motion = false;
@@ -648,26 +726,11 @@
       setState('ARMED', 'armed');
       logEvent('stop', `motion ended — lasted ${dur.toFixed(1)}s`);
       stopAlarm();
-      // digit recognition at stroke end
-      if (state.digitMode && state.stroke.length >= 12 && now - state.strokeStart > 300) {
-        const r = recognizeDigit(state.stroke);
-        if (r.digit) {
-          els.digitOut.textContent = r.digit;
-          els.digitOut.classList.add('hot');
-          setTimeout(() => els.digitOut.classList.remove('hot'), 900);
-          state.code.push(r.digit);
-          renderCode();
-          logEvent('digit', `digit ${r.digit} recognized — match ${(100 - r.score * 100).toFixed(0)}%`);
-          if (state.code.length >= 8) {
-            logEvent('digit', `code entered: ${state.code.join(' ')}`);
-            state.code = [];
-          }
-        } else {
-          els.digitOut.textContent = '?';
-          logEvent('digit', 'gesture not recognized as a digit');
-        }
+      // digit recognition at stroke end (frame-difference fallback; hand-tracked strokes end via idle timeout)
+      if (state.digitMode && !state.handReady && state.stroke.length >= 12 && now - state.strokeStart > 300) {
+        finishStroke();
       }
-      state.stroke = [];
+      if (!state.handReady) state.stroke = [];
     }
     if (state.motion) {
       els.stStreak.textContent = ((now - state.streakStart) / 1000).toFixed(1) + 's';
@@ -676,7 +739,7 @@
       if (!state.digitMode && !state.suspect && ((now - state.streakStart) / 1000 >= state.suspectDelay || state.level > 0.15)) {
         setSuspicious(true, now);
       }
-      if (state.digitMode && state.centroid) state.stroke.push({ x: state.centroid.x, y: state.centroid.y });
+      if (state.digitMode && !state.handReady && state.centroid) state.stroke.push({ x: state.centroid.x, y: state.centroid.y });
     }
 
     // raw diff mask for overlay drawing (gray is reused next frame, so copy it)
@@ -706,6 +769,8 @@
     setState('⚠ SUSPICIOUS', 'susp');
     logEvent('susp', `suspicious ${why} — level ${(state.level * 100).toFixed(1)}%`);
     els.stage.classList.remove('flash'); void els.stage.offsetWidth; els.stage.classList.add('flash');
+    speak('Warning. Suspicious activity detected.');
+    triggerClip();
     if (state.notify) {
       try {
         const n = new Notification('Motion Tracker — Suspicious Activity', {
@@ -776,6 +841,156 @@
     }
   }
 
+  // ---------- voice ----------
+  function speak(text) {
+    if (!state.voice || !('speechSynthesis' in window)) return;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1.05; u.pitch = 0.85; u.volume = 0.9;
+      speechSynthesis.speak(u);
+    } catch { /* speech unavailable */ }
+  }
+
+  // ---------- hand tracking (digit mode) ----------
+  const HAND_EDGES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+  function setHandStatus(text) { els.handStatus.textContent = text ? '— ' + text : ''; }
+
+  async function initHand() {
+    if (state.handReady || state.handLoading) return;
+    if (!window.HandTracker) {
+      setHandStatus('hand tracking unavailable — using frame-difference fallback');
+      return;
+    }
+    state.handLoading = true;
+    setHandStatus('loading hand model…');
+    try {
+      state.handReady = await window.HandTracker.init();
+    } catch { state.handReady = false; }
+    state.handLoading = false;
+    if (state.handReady) {
+      setHandStatus('hand tracking ready');
+      logEvent('digit', 'hand tracking online — air-writing follows your fingertip');
+    } else {
+      setHandStatus('hand model failed to load — using frame-difference fallback');
+      logEvent('digit', 'hand tracking unavailable — digit mode uses frame-difference centroid');
+    }
+  }
+
+  function updateHand(now) {
+    let res = null;
+    try { res = window.HandTracker.detect(video, now); } catch { res = null; }
+    if (res && res.ok) {
+      state.handLost = 0;
+      state.handLm = res.lm;
+      const w0 = res.lm[0], tip = res.lm[8], pip = res.lm[6];
+      // index finger "writing" = tip extended well past the PIP joint, measured from the wrist
+      const writing = Math.hypot(tip.x - w0.x, tip.y - w0.y) > Math.hypot(pip.x - w0.x, pip.y - w0.y) * 1.25;
+      if (writing) {
+        const p = { x: tip.x, y: tip.y };
+        const last = state.stroke[state.stroke.length - 1];
+        if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 0.008) {
+          if (!state.stroke.length) state.strokeStart = now;
+          state.stroke.push(p);
+        }
+        state.lastWrite = now;
+      }
+    } else {
+      state.handLost++;
+      state.handLm = null;
+    }
+    // stroke ends when the finger stops writing (retracted/lost) for half a second
+    if (state.stroke.length && state.lastWrite && now - state.lastWrite > 500 && now - state.strokeStart > 250) {
+      finishStroke();
+      state.lastWrite = 0;
+    }
+  }
+
+  function finishStroke() {
+    const pts = state.stroke;
+    state.stroke = [];
+    if (pts.length < 12) return;
+    const r = recognizeDigit(pts);
+    if (r.digit) {
+      els.digitOut.textContent = r.digit;
+      els.digitOut.classList.add('hot');
+      setTimeout(() => els.digitOut.classList.remove('hot'), 900);
+      state.code.push(r.digit);
+      renderCode();
+      logEvent('digit', `digit ${r.digit} recognized — match ${(100 - r.score * 100).toFixed(0)}%`);
+      speak('Digit ' + r.digit);
+      if (state.code.length >= 8) {
+        logEvent('digit', `code entered: ${state.code.join(' ')}`);
+        speak('Code entered. ' + state.code.join(' '));
+        state.code = [];
+      }
+    } else {
+      els.digitOut.textContent = '?';
+      logEvent('digit', 'gesture not recognized as a digit');
+    }
+  }
+
+  // ---------- alert clips ----------
+  const clip = { canvas: null, ctx: null, recorder: null, buffer: [], pending: null };
+
+  function setupClips() {
+    if (clip.recorder || !state.clips) return;
+    if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
+      state.clips = false;
+      els.tglClips.classList.remove('on');
+      els.tglClips.textContent = 'CLIPS: N/A';
+      return;
+    }
+    try {
+      clip.canvas = document.createElement('canvas');
+      clip.canvas.width = 640; clip.canvas.height = 360;
+      clip.ctx = clip.canvas.getContext('2d');
+      const stream = clip.canvas.captureStream(24);
+      const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4']
+        .find(t => MediaRecorder.isTypeSupported(t));
+      clip.recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 1500000 } : undefined);
+      clip.recorder.ondataavailable = e => {
+        if (!e.data || !e.data.size) return;
+        clip.buffer.push(e.data);
+        while (clip.buffer.length > 12) clip.buffer.shift(); // rolling ~12s pre-buffer
+        if (clip.pending) clip.pending.chunks.push(e.data);
+      };
+      clip.recorder.start(1000);
+    } catch {
+      clip.recorder = null;
+      state.clips = false;
+      els.tglClips.classList.remove('on');
+      els.tglClips.textContent = 'CLIPS: N/A';
+    }
+  }
+
+  function triggerClip() {
+    if (!clip.recorder || clip.pending) return;
+    // assemble the last ~12s pre-buffer + keep recording ~2.5s past the alert
+    clip.pending = { chunks: [...clip.buffer], until: performance.now() + 2500 };
+  }
+
+  function addClipItem(url, label) {
+    const empty = els.clipList.querySelector('.empty');
+    if (empty) empty.remove();
+    const item = document.createElement('div');
+    item.className = 'clip-item';
+    const cap = document.createElement('div');
+    cap.className = 'cap';
+    cap.textContent = `⚠ suspicious — ${label} · ~12s clip`;
+    const v = document.createElement('video');
+    v.controls = true; v.src = url; v.preload = 'metadata';
+    item.append(cap, v);
+    els.clipList.prepend(item);
+    while (els.clipList.children.length > 5) {
+      const last = els.clipList.lastChild;
+      const vu = last.querySelector('video');
+      if (vu) URL.revokeObjectURL(vu.src);
+      last.remove();
+    }
+    logEvent('susp', 'alert clip captured — see the clip gallery');
+  }
+
   // ---------- render ----------
   function render() {
     const vw = overlay.width, vh = overlay.height;
@@ -816,6 +1031,26 @@
       octx.moveTo(x + w / 2, y + h / 2 - 10); octx.lineTo(x + w / 2, y + h / 2 + 10);
       octx.stroke();
       octx.globalAlpha = 1;
+    }
+
+    // hand skeleton (digit mode with MediaPipe tracking)
+    if (state.digitMode && state.handLm) {
+      const pts = state.handLm;
+      octx.strokeStyle = 'rgba(90,200,255,0.85)';
+      octx.lineWidth = 2;
+      octx.beginPath();
+      for (const [a, b] of HAND_EDGES) {
+        octx.moveTo(pts[a].x * vw, pts[a].y * vh);
+        octx.lineTo(pts[b].x * vw, pts[b].y * vh);
+      }
+      octx.stroke();
+      for (let i = 0; i < pts.length; i++) {
+        const isTip = i === 8;
+        octx.fillStyle = isTip ? (state.lastWrite ? '#33e0a1' : '#5ac8ff') : 'rgba(90,200,255,0.5)';
+        octx.beginPath();
+        octx.arc(pts[i].x * vw, pts[i].y * vh, isTip ? 6 : 3, 0, Math.PI * 2);
+        octx.fill();
+      }
     }
 
     // traced digit stroke trail
@@ -887,7 +1122,22 @@
 
     ensureHeat();
     detect(now);
+    if (state.digitMode && state.handReady) updateHand(now);
     render();
+
+    // alert clip: keep the recording canvas fed and finalize pending clips
+    if (clip.recorder && state.clips && video.videoWidth) {
+      clip.ctx.drawImage(video, 0, 0, clip.canvas.width, clip.canvas.height);
+      clip.ctx.drawImage(overlay, 0, 0, clip.canvas.width, clip.canvas.height);
+    }
+    if (clip.pending && now >= clip.pending.until) {
+      const p = clip.pending;
+      clip.pending = null;
+      try {
+        const blob = new Blob(p.chunks, { type: (clip.recorder && clip.recorder.mimeType) || 'video/webm' });
+        if (blob.size > 1000) addClipItem(URL.createObjectURL(blob), new Date().toLocaleTimeString());
+      } catch { /* clip assembly failed */ }
+    }
 
     // HUD
     const d = new Date();
