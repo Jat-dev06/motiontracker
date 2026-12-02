@@ -26,6 +26,10 @@ Then open http://localhost:8300/index.html and press **▶ START TRACKING** (or 
 - **Digit / code tracking**: enable **DIGIT TRACK** and write a number (0–9) in the air with your index finger. MediaPipe hand tracking follows your actual fingertip (a live blue hand skeleton is drawn on the feed); curl the finger to end a stroke, which is then recognized with a $1-style gesture matcher. Recognized digits stack into an 8-slot code buffer and are spoken aloud. If the hand model can't load (no internet), it falls back to the old frame-difference centroid stroke. (Suspicion alerts are suppressed in this mode — writing is intentional motion.)
 - **Voice announcements**: when suspicious movement is detected the page speaks "Warning. Suspicious activity detected" via the Web Speech API, plus each recognized digit and the completed code.
 - **Alert clips**: a rolling ~12-second recording is always buffered while the camera is on. When suspicious movement fires, the buffered clip plus ~2.5s after the alert is saved into the **Alert clips** gallery (last 5 clips, in-browser playback). Nothing is uploaded.
+- **Tactical CV HUD**: motion is clustered into **multiple targets** (up to 6), each tracked with an ID (`TGT #7`), speed read-out, velocity vector, and a fading **velocity trail**.
+- **AI person/object detection**: enable **AI DETECT** to run MediaPipe EfficientDet-Lite0 (fetched once from a CDN) at ~5 Hz — objects are boxed in dashed orange with class + confidence (e.g. `PERSON 92%`).
+- **Zones & tripwires**: draw straight on the feed — **+ TRIPWIRE** (drag a line; counts every crossing with a pip sound and target ID), **+ RESTRICTED ZONE** (drag a rect; repeated "breached!" alerts while occupied), **+ IGNORE MASK** (drag a rect; motion inside is excluded from detection). Zones persist in localStorage across reloads and can be cleared with **CLEAR ZONES**.
+- **Vision modes**: NORMAL / NIGHT / THERMAL / EDGE HUD filters, plus a MIRROR toggle and a motion-level sparkline.
 
 ## Controls
 
@@ -33,7 +37,12 @@ Then open http://localhost:8300/index.html and press **▶ START TRACKING** (or 
 | --- | --- |
 | Sensitivity | Lower threshold = more reactive detection |
 | Motion pixels | Show raw diff cells (green) |
-| Bounding box | Outline + crosshair around detected motion |
+| Multi-target | ID'd boxes + speed + velocity vector per tracked object |
+| Trails | Fading motion trail behind each target |
+| AI detect | EfficientDet object/person boxes with confidence |
+| + Tripwire / + Zone / + Mask | Drag on the feed to draw tripwires, restricted zones, ignore masks (persisted) |
+| Night / Thermal / Edge | HUD vision filter modes |
+| Heatmap | Decaying motion heat trail (green → red) |
 | Heatmap | Decaying motion heat trail (green → red) |
 | Alarm beep | Beep while motion is active |
 | Suspicion delay | Seconds of sustained motion before it is flagged suspicious |
