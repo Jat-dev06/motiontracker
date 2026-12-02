@@ -306,6 +306,19 @@
   .pin-pad button.del { color: var(--warn); font-size: 13px; }
   .pin-note { font-size: 10px; color: var(--dim); letter-spacing: 1px; }
 
+  /* code-complete flash banner */
+  .code-flash {
+    position: absolute; left: 50%; top: 14%; transform: translateX(-50%);
+    z-index: 9; padding: 14px 26px; border-radius: 10px;
+    background: rgba(51,224,161,.12); border: 1px solid var(--accent);
+    color: var(--accent); box-shadow: 0 0 30px rgba(51,224,161,.35);
+    text-align: center; animation: codeflash .4s;
+  }
+  .code-flash .big { font-size: 26px; letter-spacing: 6px; }
+  .code-flash .sub { font-size: 10px; color: var(--dim); margin-top: 6px; letter-spacing: 2px; }
+  .code-flash[hidden] { display: none; }
+  @keyframes codeflash { from { transform: translateX(-50%) scale(1.25); opacity: 0; } }
+
   /* alert clip gallery */
   .clip-list { padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; max-height: 300px; overflow-y: auto; }
   .clip-item .cap {
@@ -362,9 +375,11 @@
         <span>TARGETS <b id="hudTargets">0</b></span>
         <span>CROSSINGS <b id="hudCrossings">0</b></span>
         <span id="hudObjects">OBJECTS OFF</span>
+        <span id="hudSector">SECTOR —</span>
         <span id="hudVision">VISION NORMAL</span>
       </div>
       <div class="hud-banner" id="drawBanner" hidden></div>
+      <div class="code-flash" id="codeFlash" hidden></div>
       <div class="pin-overlay" id="pinOverlay" hidden>
         <div class="pin-title" id="pinTitle"><b>ENTER PIN</b> — TO DISARM</div>
         <div class="pin-dots" id="pinDots"></div>
@@ -778,6 +793,9 @@ window.ObjectTracker = {
     twoSince: 0,         // two-finger hold timer
     lastTwoFire: 0,
     lastGesture: '—',
+    airPinUntil: 0, // window after a gesture-arm request during which air digits feed the PIN
+    hotSector: null,     // { name, share, bx, by } — hottest 3×3 region this frame
+    codeFlashUntil: 0,
     // Tactical CV additions
     targets: [],         // persistent multi-target tracks
     nextTargetId: 1,
@@ -830,6 +848,7 @@ window.ObjectTracker = {
     log: $('log'), digitOut: $('digitOut'), codeOut: $('codeOut'), btnClearCode: $('btnClearCode'),
     clipList: $('clipList'), handStatus: $('handStatus'),
     tglGest: $('tglGest'), gestLast: $('gestLast'), pinchLast: $('pinchLast'),
+    hudSector: $('hudSector'), codeFlash: $('codeFlash'),
     btnPin: $('btnPin'), pinOverlay: $('pinOverlay'), pinTitle: $('pinTitle'),
     pinDots: $('pinDots'), pinPad: $('pinPad'), secState: $('secState'),
   };
@@ -906,6 +925,7 @@ window.ObjectTracker = {
   function openPin(pending) {
     state.pinPending = pending;
     state.pinBuf = '';
+    state.airPinUntil = 0;
     els.pinTitle.innerHTML = pending === 'disarm' ? '<b>ENTER PIN</b> — TO DISARM'
       : pending === 'arm' ? '<b>ENTER PIN</b> — TO ARM'
       : '<b>ENTER NEW PIN</b>';
@@ -1582,6 +1602,22 @@ window.ObjectTracker = {
     updateTargets(blobs, now);
     checkZones(now);
 
+    // 3×3 sector heat: find the busiest ninth of the frame
+    if (state.mask && changed > 20) {
+      const counts = [0,0,0,0,0,0,0,0,0];
+      for (let y = 0; y < H; y++) {
+        const row = y * W, by = Math.min(2, (y / H * 3) | 0);
+        for (let x = 0; x < W; x++) {
+          if (state.mask[row + x]) counts[by * 3 + Math.min(2, (x / W * 3) | 0)]++;
+        }
+      }
+      let best = 0;
+      for (let i = 1; i < 9; i++) if (counts[i] > counts[best]) best = i;
+      if (counts[best] >= 20) {
+        state.hotSector = { name: String.fromCharCode(65 + best % 3) + (Math.floor(best / 3) + 1), share: counts[best] / changed, bx: best % 3, by: Math.floor(best / 3) };
+      } else state.hotSector = null;
+    } else state.hotSector = null;
+
     const hasMotion = changed > denom * 0.005;
     const GRACE = 10;
     if (hasMotion) state.quietFrames = 0;
@@ -1669,9 +1705,38 @@ window.ObjectTracker = {
   // ---------- suspicion ----------
   function stopMsg() { return 'stop'; }
 
+  function snapForAlert() {
+    // evidence still attached to the log/clip gallery whenever an alert fires
+    try {
+      const c = document.createElement('canvas');
+      c.width = overlay.width; c.height = overlay.height;
+      const ctx = c.getContext('2d');
+      ctx.save();
+      if (state.vision === 'night') ctx.filter = 'brightness(1.55) contrast(1.4) sepia(1) hue-rotate(74deg) saturate(2.6)';
+      if (state.mirror) { ctx.translate(c.width, 0); ctx.scale(-1, 1); }
+      ctx.drawImage(video, 0, 0, c.width, c.height);
+      ctx.restore();
+      ctx.drawImage(overlay, 0, 0, c.width, c.height);
+      const url = c.toDataURL('image/png');
+      const empty = els.clipList.querySelector('.empty');
+      if (empty) empty.remove();
+      const item = document.createElement('div');
+      item.className = 'clip-item';
+      const cap = document.createElement('div');
+      cap.className = 'cap';
+      cap.textContent = `📷 alert still — ${new Date().toLocaleTimeString()}`;
+      const img = document.createElement('img');
+      img.src = url; img.alt = 'alert snapshot';
+      item.append(cap, img);
+      els.clipList.prepend(item);
+      while (els.clipList.children.length > 8) els.clipList.lastChild.remove();
+    } catch { /* snapshot unavailable */ }
+  }
+
   function setSuspicious(on, now, customReason) {
     if (!state.secArmed) return; // PIN-gated: disarmed systems never escalate
     state.suspect = true;
+    snapForAlert();
     state.suspectReason = customReason || 'SUSPICIOUS ACTIVITY';
     els.warnText.textContent = state.suspectReason;
     els.warnBox.hidden = false;
@@ -1840,12 +1905,14 @@ window.ObjectTracker = {
     } else if (kind === 'thumb-rearm') {
       if (state.secArmed) { setGesture('👍 ARMED'); return; }
       openPin('arm');
+      state.airPinUntil = performance.now() + 30000;
       setGesture('👍 ARM…');
       logEvent('digit', 'gesture: thumbs up — PIN pad opened to arm');
       speak('Enter PIN to arm.');
     } else if (kind === 'two-arm') {
       if (state.secArmed) { setGesture('✌ ARMED'); return; }
       openPin('arm');
+      state.airPinUntil = performance.now() + 30000;
       setGesture('✌ ARM…');
       logEvent('digit', 'gesture: two fingers — PIN pad opened to arm');
       speak('Enter PIN to arm.');
@@ -1932,8 +1999,8 @@ window.ObjectTracker = {
       els.digitOut.textContent = r.digit;
       els.digitOut.classList.add('hot');
       setTimeout(() => els.digitOut.classList.remove('hot'), 900);
-      if (state.secArmed && state.gestOn) {
-        // air-control: digits feed the PIN attempt while armed
+      if (state.pinPending || (state.secArmed && state.gestOn && state.airPinUntil > performance.now())) {
+        // air-control: digits feed the PIN attempt only while one is pending
         state.pinBuf += r.digit;
         logEvent('digit', `air-written ${r.digit} → PIN buffer (${state.pinBuf.length} digits)`);
         speak('Digit ' + r.digit);
@@ -1953,8 +2020,20 @@ window.ObjectTracker = {
         logEvent('digit', `digit ${r.digit} recognized — match ${(100 - r.score * 100).toFixed(0)}%`);
         speak('Digit ' + r.digit);
         if (state.code.length >= 8) {
+          const full = state.code.join('');
           logEvent('digit', `code entered: ${state.code.join(' ')}`);
           speak('Code entered. ' + state.code.join(' '));
+          // big on-feed banner + clipboard copy
+          els.codeFlash.innerHTML = `<div class="big">${state.code.join(' ')}</div><div class="sub">CODE COMPLETE — COPIED TO CLIPBOARD</div>`;
+          els.codeFlash.hidden = false;
+          state.codeFlashUntil = performance.now() + 4000;
+          playPip(1560, 0.18);
+          try {
+            navigator.clipboard.writeText(full)
+              .then(() => logEvent('digit', 'code copied to clipboard'),
+                    () => { copyFallback(full); })
+              .catch(() => copyFallback(full));
+          } catch { copyFallback(full); }
           state.code = [];
         }
       }
@@ -1962,6 +2041,19 @@ window.ObjectTracker = {
       els.digitOut.textContent = '?';
       logEvent('digit', 'gesture not recognized as a digit');
     }
+  }
+
+  function copyFallback(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) logEvent('digit', 'code copied to clipboard');
+    } catch { /* copy unavailable */ }
   }
 
   // ---------- alert clips ----------
@@ -2346,6 +2438,20 @@ window.ObjectTracker = {
       octx.textAlign = 'left';
     }
 
+    // hottest 3×3 sector marker
+    if (state.hotSector) {
+      const s = state.hotSector;
+      const x0 = s.bx / 3 * vw, y0 = s.by / 3 * vh, w = vw / 3, h = vh / 3;
+      octx.strokeStyle = 'rgba(255,179,71,0.55)';
+      octx.lineWidth = 1.5;
+      octx.setLineDash([3, 5]);
+      octx.strokeRect(x0 + 4, y0 + 4, w - 8, h - 8);
+      octx.setLineDash([]);
+      octx.fillStyle = 'rgba(255,179,71,0.9)';
+      octx.font = '10px monospace';
+      octx.fillText('HOT ' + s.name + ' ' + Math.round(s.share * 100) + '%', x0 + 8, y0 + h - 8);
+    }
+
     // grid
     if (state.grid) {
       octx.strokeStyle = 'rgba(125,147,168,0.12)';
@@ -2452,6 +2558,11 @@ window.ObjectTracker = {
     els.lvlVal.textContent = pct + '%';
     els.meterFill.style.width = pct + '%';
     els.hudVision.textContent = 'VISION ' + (state.vision || 'normal').toUpperCase() + (state.secArmed ? ' · ARMED' : '');
+    els.hudSector.textContent = state.hotSector ? `HOT ${state.hotSector.name} ${Math.round(state.hotSector.share * 100)}%` : 'SECTOR —';
+    if (state.codeFlashUntil && performance.now() > state.codeFlashUntil) {
+      els.codeFlash.hidden = true;
+      state.codeFlashUntil = 0;
+    }
     updateSparkline(pct, now);
 
     requestAnimationFrame(loop);

@@ -31,6 +31,9 @@ Then open http://localhost:8300/index.html and press **▶ START TRACKING** (or 
 - **Zones & tripwires**: draw straight on the feed — **+ TRIPWIRE** (drag a line; counts every crossing with a pip sound and target ID), **+ RESTRICTED ZONE** (drag a rect; repeated "breached!" alerts while occupied), **+ IGNORE MASK** (drag a rect; motion inside is excluded from detection). Zones persist in localStorage across reloads and can be cleared with **CLEAR ZONES**.
 - **Air-control**: when **GESTURES** is on and the system is armed, air-written digits feed a PIN buffer — write the full PIN to disarm without touching the keyboard. **PIN / ARM-DISARM** opens the pad to change the PIN (stored locally, default `1234`).
 - **Vision modes**: NORMAL / NIGHT / THERMAL / EDGE HUD filters, plus a MIRROR toggle and a motion-level sparkline.
+- **Sector readout**: the 3×3 grid cell with the most motion is marked on the feed (`HOT C2 61%`) so you know where activity concentrates.
+- **Code-complete flash**: when the 8-digit code buffer fills, a green banner flashes on the feed and the full code is copied to the clipboard.
+- **Alert stills**: every suspicion alert saves a snapshot (video + overlays) into the clip gallery next to the evidence video.
 
 ## Controls
 
