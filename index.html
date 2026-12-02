@@ -277,6 +277,35 @@
   #log .ev.digit { color: #5ac8ff; }
   #handStatus { color: var(--accent); }
 
+  /* PIN pad overlay (arm/disarm) */
+  .pin-overlay {
+    position: absolute; inset: 0; z-index: 8;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; background: rgba(4, 8, 12, 0.88); backdrop-filter: blur(4px);
+  }
+  .pin-overlay[hidden] { display: none; }
+  .pin-title { font-size: 12px; letter-spacing: 3px; color: var(--dim); }
+  .pin-title b { color: var(--warn); font-weight: normal; }
+  .pin-dots { display: flex; gap: 12px; min-height: 16px; }
+  .pin-dots i {
+    width: 12px; height: 12px; border-radius: 50%;
+    border: 1px solid var(--dim); transition: all .12s;
+  }
+  .pin-dots i.filled { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 8px rgba(51,224,161,.7); }
+  .pin-dots.shake { animation: shake .35s; }
+  @keyframes shake { 25% { transform: translateX(-7px); } 75% { transform: translateX(7px); } }
+  .pin-dots.err i.filled { background: var(--alert); border-color: var(--alert); }
+  .pin-pad { display: grid; grid-template-columns: repeat(3, 64px); gap: 8px; }
+  .pin-pad button {
+    font: inherit; font-size: 17px; padding: 10px 0;
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+  }
+  .pin-pad button:hover { border-color: var(--accent); color: var(--accent); }
+  .pin-pad button.ok { color: var(--accent); }
+  .pin-pad button.del { color: var(--warn); font-size: 13px; }
+  .pin-note { font-size: 10px; color: var(--dim); letter-spacing: 1px; }
+
   /* alert clip gallery */
   .clip-list { padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; max-height: 300px; overflow-y: auto; }
   .clip-item .cap {
@@ -336,6 +365,12 @@
         <span id="hudVision">VISION NORMAL</span>
       </div>
       <div class="hud-banner" id="drawBanner" hidden></div>
+      <div class="pin-overlay" id="pinOverlay" hidden>
+        <div class="pin-title" id="pinTitle"><b>ENTER PIN</b> — TO DISARM</div>
+        <div class="pin-dots" id="pinDots"></div>
+        <div class="pin-pad" id="pinPad"></div>
+        <div class="pin-note">PIN is stored locally in this browser only · default 1234</div>
+      </div>
       <div class="stage-msg" id="startMsg">
         <span>CAMERA OFFLINE</span>
         <div class="stage-btns">
@@ -370,6 +405,7 @@
         <button class="chip on" id="tglTrails">TRAILS</button>
         <button class="chip" id="tglAi">AI DETECT</button>
         <span id="aiStatus"></span>
+        <button class="chip" id="tglGest">GESTURES</button>
         <button class="chip" id="tglHeat">HEATMAP</button>
         <button class="chip on" id="tglGrid">GRID</button>
         <button class="chip" id="tglMirror">MIRROR</button>
@@ -394,6 +430,7 @@
         <button class="chip on" id="tglVoice">VOICE</button>
         <button class="chip on" id="tglClips">CLIPS</button>
         <button class="chip" id="tglDigit">DIGIT TRACK</button>
+        <button class="chip" id="btnPin">🔒 PIN / ARM-DISARM</button>
       </div>
     </div>
   </section>
@@ -422,6 +459,17 @@
         </div>
       </div>
       <div class="digit-hint">Enable DIGIT TRACK, then write a number (0–9) in the air with your index finger — MediaPipe hand tracking follows your fingertip (curl the finger to end a digit). Falls back to frame-difference if unavailable. <span id="handStatus"></span></div>
+    </div>
+    <div class="panel">
+      <h2>Security / air-control</h2>
+      <div class="side-row"><span>System</span><b id="secState">DISARMED</b></div>
+      <div class="side-row"><span>Gesture</span><b id="gestLast">—</b></div>
+      <div class="side-row"><span>Pinch write</span><b id="pinchLast">OFF</b></div>
+      <div class="digit-hint">
+        <b>GESTURES</b> (enable GESTURES, show two fingers ✌ to arm the sensor): pinch ✓ — clear targets · open hand ✋ hold 1s — silence alarm · thumbs up 👍 — re-arm.<br>
+        <b>Pinch-to-write</b>: with the system armed, pinch thumb+index and write a digit with the pinched tip; release to enter it.<br>
+        <b>PIN</b> gates arm/disarm — click 🔒 PIN to change it (stored locally).
+      </div>
     </div>
     <div class="panel">
       <h2>Alert clips</h2>
@@ -723,6 +771,13 @@ window.ObjectTracker = {
     handLm: null,        // latest 21 hand landmarks (normalized 0..1)
     handLost: 0,
     lastWrite: 0,
+    pinchStroke: [],     // stroke written while pinching
+    pinchStart: 0,
+    lastPinch: 0,
+    gestHold: null,      // { kind: 'open-silence' | 'thumb-rearm', since }
+    twoSince: 0,         // two-finger hold timer
+    lastTwoFire: 0,
+    lastGesture: '—',
     // Tactical CV additions
     targets: [],         // persistent multi-target tracks
     nextTargetId: 1,
@@ -739,6 +794,17 @@ window.ObjectTracker = {
     lastAiTs: 0,
     spark: [],           // 60s sparkline samples { v, alert }
     lastSparkTs: 0,
+    // Security / air-control
+    secArmed: false,     // PIN-gated armed state (suspicion engine only fires when armed)
+    pin: '1234',         // stored locally, changeable
+    pinBuf: '',
+    pinPending: null,    // 'disarm' | 'arm' | 'change1' | 'change2' while the pad is open
+    gestOn: false,       // hand gesture commands (pinch / open hand / thumbs up)
+    pinchStroke: [],     // stroke while pinch-writing
+    pinchStart: 0,
+    lastPinch: 0,
+    gestHold: null,      // { kind: 'open'|'fist'|'thumb', since } for hold-to-fire gestures
+    lastGesture: '—',
   };
 
   // ---------- UI refs ----------
@@ -763,6 +829,9 @@ window.ObjectTracker = {
     stEvents: $('stEvents'), stStreak: $('stStreak'), stLongest: $('stLongest'), stPeak: $('stPeak'), stCam: $('stCam'),
     log: $('log'), digitOut: $('digitOut'), codeOut: $('codeOut'), btnClearCode: $('btnClearCode'),
     clipList: $('clipList'), handStatus: $('handStatus'),
+    tglGest: $('tglGest'), gestLast: $('gestLast'), pinchLast: $('pinchLast'),
+    btnPin: $('btnPin'), pinOverlay: $('pinOverlay'), pinTitle: $('pinTitle'),
+    pinDots: $('pinDots'), pinPad: $('pinPad'), secState: $('secState'),
   };
   const sparkCtx = els.sparkline.getContext('2d');
 
@@ -817,6 +886,136 @@ window.ObjectTracker = {
     els.stage.classList.toggle('mirror', state.mirror);
     state.prevGray = null;
     state.targets = [];
+  });
+
+  // ---------- security: PIN-gated arm / disarm ----------
+  try {
+    const saved = localStorage.getItem('mt-pin');
+    if (saved && /^[0-9]{4,8}$/.test(saved)) state.pin = saved;
+  } catch { /* storage unavailable */ }
+
+  function setSecArmed(on, via) {
+    state.secArmed = on;
+    els.secState.textContent = on ? 'ARMED 🔒' : 'DISARMED';
+    els.secState.style.color = on ? 'var(--accent)' : 'var(--dim)';
+    els.btnPin.classList.toggle('on', on);
+    logEvent(on ? 'start' : 'stop', `system ${on ? 'ARMED' : 'DISARMED'}${via ? ' — ' + via : ''}`);
+    speak(on ? 'System armed.' : 'System disarmed.');
+  }
+
+  function openPin(pending) {
+    state.pinPending = pending;
+    state.pinBuf = '';
+    els.pinTitle.innerHTML = pending === 'disarm' ? '<b>ENTER PIN</b> — TO DISARM'
+      : pending === 'arm' ? '<b>ENTER PIN</b> — TO ARM'
+      : '<b>ENTER NEW PIN</b>';
+    renderPinDots();
+    els.pinOverlay.hidden = false;
+  }
+  function closePin() {
+    state.pinPending = null;
+    state.pinBuf = '';
+    els.pinOverlay.hidden = true;
+  }
+  function renderPinDots(err) {
+    const need = Math.max(4, state.pin.length);
+    els.pinDots.innerHTML = '';
+    els.pinDots.classList.toggle('err', !!err);
+    for (let i = 0; i < need; i++) {
+      const d = document.createElement('i');
+      if (i < state.pinBuf.length) d.className = 'filled';
+      els.pinDots.appendChild(d);
+    }
+  }
+  function pinSubmit() {
+    const p = state.pinPending;
+    if (p === 'disarm' || p === 'arm') {
+      if (state.pinBuf === state.pin) {
+        setSecArmed(p === 'arm', 'PIN entered');
+        closePin();
+      } else {
+        renderPinDots(true);
+        els.pinDots.classList.add('shake');
+        playPip(220, 0.18);
+        setTimeout(() => { state.pinBuf = ''; renderPinDots(); els.pinDots.classList.remove('shake'); }, 450);
+        logEvent('susp', 'wrong PIN entered');
+      }
+    } else if (p === 'change1') {
+      state.pinBuf2 = state.pinBuf;
+      state.pinBuf = '';
+      state.pinPending = 'change2';
+      els.pinTitle.innerHTML = '<b>CONFIRM NEW PIN</b>';
+      renderPinDots();
+    } else if (p === 'change2') {
+      if (state.pinBuf === state.pinBuf2 && state.pinBuf.length >= 4) {
+        state.pin = state.pinBuf;
+        try { localStorage.setItem('mt-pin', state.pin); } catch {}
+        logEvent('stop', 'PIN changed');
+        speak('PIN updated.');
+        closePin();
+      } else {
+        renderPinDots(true);
+        playPip(220, 0.18);
+        setTimeout(() => { state.pinBuf = ''; state.pinPending = 'change1'; els.pinTitle.innerHTML = '<b>ENTER NEW PIN</b>'; renderPinDots(); }, 450);
+      }
+    }
+  }
+
+  // PIN pad UI
+  const PIN_KEYS = ['1','2','3','4','5','6','7','8','9','⌫','0','✓'];
+  for (const k of PIN_KEYS) {
+    const b = document.createElement('button');
+    b.textContent = k;
+    if (k === '✓') b.className = 'ok';
+    if (k === '⌫') b.className = 'del';
+    b.addEventListener('click', () => {
+      if (!state.pinPending) return;
+      if (k === '⌫') {
+        state.pinBuf = state.pinBuf.slice(0, -1);
+        renderPinDots();
+      } else if (k === '✓') {
+        pinSubmit();
+      } else if (state.pinBuf.length < 8) {
+        state.pinBuf += k;
+        playPip(660 + state.pinBuf.length * 60, 0.04);
+        renderPinDots();
+        if (state.pinBuf.length >= Math.max(4, state.pin.length)) pinSubmit();
+      }
+    });
+    els.pinPad.appendChild(b);
+  }
+
+  els.btnPin.addEventListener('click', () => {
+    if (state.pinPending) { closePin(); return; }
+    openPin(state.secArmed ? 'disarm' : 'arm');
+  });
+  els.pinOverlay.addEventListener('click', e => { if (e.target === els.pinOverlay) closePin(); });
+  addEventListener('keydown', e => {
+    if (e.key === 'Escape' && state.pinPending) { closePin(); return; }
+    if (!state.pinPending || !/^[0-9]$/.test(e.key)) return;
+    if (state.pinBuf.length < 8) {
+      state.pinBuf += e.key;
+      playPip(660 + state.pinBuf.length * 60, 0.04);
+      renderPinDots();
+      if (state.pinBuf.length >= Math.max(4, state.pin.length)) pinSubmit();
+    }
+  });
+
+  // ---------- gesture commands (pinch / open hand / thumbs up) ----------
+  function setGesture(name) {
+    state.lastGesture = name;
+    els.gestLast.textContent = name;
+  }
+
+  els.tglGest.addEventListener('click', () => {
+    state.gestOn = !state.gestOn;
+    els.tglGest.classList.toggle('on', state.gestOn);
+    if (state.gestOn) {
+      initHand();
+      logEvent('start', 'gesture commands on — show two fingers ✌ to arm the sensor');
+    } else {
+      setGesture('—');
+    }
   });
 
   els.tglAi.addEventListener('click', () => {
@@ -1035,7 +1234,7 @@ window.ObjectTracker = {
       video.srcObject = stream;
       await video.play();
       const s = stream.getVideoTracks()[0].getSettings();
-      onFeedOnline(`${s.width}×${s.height}`, 'camera online — tracking armed');
+      onFeedOnline(`${s.width}×${s.height}`, `camera online — system ${state.secArmed ? 'armed' : 'disarmed (suspicion off)'}`);
     } catch (err) {
       els.errMsg.hidden = false;
       els.errMsg.textContent = err.name === 'NotAllowedError'
@@ -1055,7 +1254,7 @@ window.ObjectTracker = {
       video.loop = true;
       video.muted = true;
       await video.play();
-      onFeedOnline(`FILE (${video.videoWidth}×${video.videoHeight})`, `video file loaded (${file.name}) — tracking armed`);
+      onFeedOnline(`FILE (${video.videoWidth}×${video.videoHeight})`, `video file loaded (${file.name}) — system ${state.secArmed ? 'armed' : 'disarmed (suspicion off)'}`);
     } catch (err) {
       els.errMsg.hidden = false;
       els.errMsg.textContent = `could not play video: ${err.message || 'unsupported format'}`;
@@ -1069,7 +1268,7 @@ window.ObjectTracker = {
     els.startMsg.style.display = 'none';
     els.btnSnap.hidden = false;
     els.btnStop.hidden = false;
-    setState('ARMED', 'armed');
+    setState(state.secArmed ? 'ARMED' : 'DISARMED', state.secArmed ? 'armed' : '');
     logEvent('start', logMsg);
     setupClips();
     if (state.digitMode) initHand();
@@ -1412,8 +1611,8 @@ window.ObjectTracker = {
       state.suspectReason = '';
       els.warnBox.hidden = true;
       els.stage.classList.remove('suspect');
-      setState('ARMED', 'armed');
-      logEvent('stop', `motion ended — lasted ${dur.toFixed(1)}s`);
+      setState(state.secArmed ? 'ARMED' : 'DISARMED', state.secArmed ? 'armed' : '');
+      logEvent(stopMsg(), `motion ended — lasted ${dur.toFixed(1)}s`);
       stopAlarm();
       if (state.digitMode && !state.handReady && state.stroke.length >= 12 && now - state.strokeStart > 300) {
         finishStroke();
@@ -1424,7 +1623,9 @@ window.ObjectTracker = {
     if (state.motion) {
       els.stStreak.textContent = ((now - state.streakStart) / 1000).toFixed(1) + 's';
       if (state.alarm) startAlarm();
-      if (!state.digitMode && !state.suspect && ((now - state.streakStart) / 1000 >= state.suspectDelay || state.level > 0.15)) {
+      if (!state.secArmed) {
+        // disarmed: motion is tracked and logged, but never escalates to suspicion
+      } else if (!state.digitMode && !state.suspect && ((now - state.streakStart) / 1000 >= state.suspectDelay || state.level > 0.15)) {
         setSuspicious(true, now);
       }
       if (state.digitMode && !state.handReady && state.centroid) state.stroke.push({ x: state.centroid.x, y: state.centroid.y });
@@ -1466,7 +1667,10 @@ window.ObjectTracker = {
   }
 
   // ---------- suspicion ----------
+  function stopMsg() { return 'stop'; }
+
   function setSuspicious(on, now, customReason) {
+    if (!state.secArmed) return; // PIN-gated: disarmed systems never escalate
     state.suspect = true;
     state.suspectReason = customReason || 'SUSPICIOUS ACTIVITY';
     els.warnText.textContent = state.suspectReason;
@@ -1601,50 +1805,158 @@ window.ObjectTracker = {
     }
   }
 
+  // returns { pinch, writing, open, thumb, fingers } for gesture commands
+  function handPose(lm) {
+    const w0 = lm[0];
+    const ext = (tip, pip) => Math.hypot(tip.x - w0.x, tip.y - w0.y) > Math.hypot(pip.x - w0.x, pip.y - w0.y) * 1.18;
+    const index = ext(lm[8], lm[6]), middle = ext(lm[12], lm[10]), ring = ext(lm[16], lm[14]), pinky = ext(lm[20], lm[18]);
+    const fingers = [index, middle, ring, pinky].filter(Boolean).length;
+    // pinch: thumb tip close to index tip relative to hand size (wrist→middle-knuckle)
+    const scale = Math.hypot(lm[9].x - w0.x, lm[9].y - w0.y) || 1e-6;
+    const pinchDist = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) / scale;
+    const pinch = pinchDist < 0.45;
+    const thumb = ext(lm[4], lm[3]) && !index && !middle && !ring && !pinky;
+    return { pinch, pinchDist, writing: index && !middle, open: fingers >= 4, thumb, fingers };
+  }
+
+  function fireGesture(kind, now) {
+    if (kind === 'pinch-clear') {
+      const n = state.targets.length;
+      state.targets = [];
+      setGesture('✓ CLEAR (' + n + ')');
+      logEvent('digit', `gesture: pinch — cleared ${n} target${n === 1 ? '' : 's'}`);
+      speak('Targets cleared.');
+      playPip(1240, 0.12);
+    } else if (kind === 'open-silence') {
+      stopAlarm();
+      state.suspect = false;
+      state.suspectReason = '';
+      els.warnBox.hidden = true;
+      els.stage.classList.remove('suspect');
+      setState(state.secArmed ? 'ARMED' : 'DISARMED', state.secArmed ? 'armed' : '');
+      setGesture('✋ SILENCE');
+      logEvent('digit', 'gesture: open hand — alarm silenced');
+      speak('Alarm silenced.');
+    } else if (kind === 'thumb-rearm') {
+      if (state.secArmed) { setGesture('👍 ARMED'); return; }
+      openPin('arm');
+      setGesture('👍 ARM…');
+      logEvent('digit', 'gesture: thumbs up — PIN pad opened to arm');
+      speak('Enter PIN to arm.');
+    } else if (kind === 'two-arm') {
+      if (state.secArmed) { setGesture('✌ ARMED'); return; }
+      openPin('arm');
+      setGesture('✌ ARM…');
+      logEvent('digit', 'gesture: two fingers — PIN pad opened to arm');
+      speak('Enter PIN to arm.');
+    }
+  }
+
   function updateHand(now) {
     let res = null;
     try { res = window.HandTracker.detect(video, now, state.mirror); } catch { res = null; }
-    if (res && res.ok) {
-      state.handLost = 0;
-      state.handLm = res.lm;
-      const w0 = res.lm[0], tip = res.lm[8], pip = res.lm[6];
-      const writing = Math.hypot(tip.x - w0.x, tip.y - w0.y) > Math.hypot(pip.x - w0.x, pip.y - w0.y) * 1.25;
-      if (writing) {
-        const p = { x: tip.x, y: tip.y };
-        const last = state.stroke[state.stroke.length - 1];
-        if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 0.008) {
-          if (!state.stroke.length) state.strokeStart = now;
-          state.stroke.push(p);
-        }
-        state.lastWrite = now;
-      }
-    } else {
+    if (!res || !res.ok) {
       state.handLost++;
       state.handLm = null;
+      state.gestHold = null;
+    } else {
+      state.handLost = 0;
+      state.handLm = res.lm;
+      const pose = handPose(res.lm);
+      const w0 = res.lm[0], tip = res.lm[8];
+
+      // hold-to-fire commands (thumbs up / open hand), with a progress indicator drawn in render()
+      const HOLD_MS = 900;
+      const cmd = pose.thumb ? 'thumb-rearm' : (pose.open && !pose.pinch ? 'open-silence' : null);
+      if (cmd && state.gestOn) {
+        if (!state.gestHold || state.gestHold.kind !== cmd) state.gestHold = { kind: cmd, since: now };
+        else if (now - state.gestHold.since >= HOLD_MS) {
+          fireGesture(state.gestHold.kind, now);
+          state.gestHold = null;
+        }
+      } else {
+        state.gestHold = null;
+      }
+
+      // two-finger sensor-arm shortcut (fires immediately, needs 2+ fingers and no pinch)
+      if (state.gestOn && pose.fingers === 2 && !pose.pinch && !pose.thumb) {
+        if (!state.twoSince) state.twoSince = now;
+        else if (now - state.twoSince > 600 && now - (state.lastTwoFire || 0) > 2500) {
+          fireGesture('two-arm', now);
+          state.lastTwoFire = now;
+          state.twoSince = 0;
+        }
+      } else {
+        state.twoSince = 0;
+      }
+
+      // ---- writing: plain index (digit mode) or pinch (pinch-to-write) ----
+      const pinchWrite = state.gestOn && state.secArmed && pose.pinch && pose.pinchDist < 0.45;
+      const plainWrite = !state.gestOn || !pose.pinch; // with gestures off, plain extended index writes
+      const writing = pinchWrite ? true : (plainWrite && pose.writing && !pose.pinch);
+      els.pinchLast.textContent = pinchWrite ? 'PINCH' : (state.gestOn ? 'off' : 'OFF');
+      if (writing) {
+        const p = pinchWrite
+          ? { x: (res.lm[4].x + res.lm[8].x) / 2, y: (res.lm[4].y + res.lm[8].y) / 2 } // pen = midpoint of thumb+index tips
+          : { x: tip.x, y: tip.y };
+        const stroke = pinchWrite ? state.pinchStroke : state.stroke;
+        const last = stroke[stroke.length - 1];
+        if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 0.008) {
+          if (!stroke.length) state.strokeStart = now;
+          stroke.push(p);
+        }
+        state.lastWrite = now;
+        setGesture(pinchWrite ? '✍ pinch-write' : '✍ writing');
+      } else if (pinchWrite === false && state.pinchStroke.length) {
+        // pinch released — finish the pinch-written digit
+        const pts = state.pinchStroke;
+        state.pinchStroke = [];
+        finishStrokeFrom(pts);
+      }
     }
-    if (state.stroke.length && state.lastWrite && now - state.lastWrite > 500 && now - state.strokeStart > 250) {
-      finishStroke();
+    // stroke ends when the finger stops writing for half a second
+    const active = state.stroke.length ? state.stroke : state.pinchStroke;
+    if (active.length && state.lastWrite && now - state.lastWrite > 500 && now - state.strokeStart > 250) {
+      const pts = active;
+      if (active === state.pinchStroke) state.pinchStroke = []; else state.stroke = [];
+      finishStrokeFrom(pts);
       state.lastWrite = 0;
     }
   }
 
-  function finishStroke() {
-    const pts = state.stroke;
-    state.stroke = [];
-    if (pts.length < 12) return;
+  function finishStrokeFrom(pts) {
+    state.lastWrite = 0;
+    if (!pts || pts.length < 12) return;
     const r = recognizeDigit(pts);
     if (r.digit) {
       els.digitOut.textContent = r.digit;
       els.digitOut.classList.add('hot');
       setTimeout(() => els.digitOut.classList.remove('hot'), 900);
-      state.code.push(r.digit);
-      renderCode();
-      logEvent('digit', `digit ${r.digit} recognized — match ${(100 - r.score * 100).toFixed(0)}%`);
-      speak('Digit ' + r.digit);
-      if (state.code.length >= 8) {
-        logEvent('digit', `code entered: ${state.code.join(' ')}`);
-        speak('Code entered. ' + state.code.join(' '));
-        state.code = [];
+      if (state.secArmed && state.gestOn) {
+        // air-control: digits feed the PIN attempt while armed
+        state.pinBuf += r.digit;
+        logEvent('digit', `air-written ${r.digit} → PIN buffer (${state.pinBuf.length} digits)`);
+        speak('Digit ' + r.digit);
+        if (state.pinBuf.length >= Math.max(4, state.pin.length)) {
+          if (state.pinBuf === state.pin) {
+            setSecArmed(false, 'PIN air-written');
+            state.pinBuf = '';
+          } else {
+            logEvent('susp', 'wrong air-written PIN');
+            playPip(220, 0.18);
+            state.pinBuf = '';
+          }
+        }
+      } else {
+        state.code.push(r.digit);
+        renderCode();
+        logEvent('digit', `digit ${r.digit} recognized — match ${(100 - r.score * 100).toFixed(0)}%`);
+        speak('Digit ' + r.digit);
+        if (state.code.length >= 8) {
+          logEvent('digit', `code entered: ${state.code.join(' ')}`);
+          speak('Code entered. ' + state.code.join(' '));
+          state.code = [];
+        }
       }
     } else {
       els.digitOut.textContent = '?';
@@ -1962,8 +2274,8 @@ window.ObjectTracker = {
       }
     }
 
-    // hand skeleton (digit mode)
-    if (state.digitMode && state.handLm) {
+    // hand skeleton (digit mode / gestures)
+    if ((state.digitMode || state.gestOn) && state.handLm) {
       const pts = state.handLm;
       octx.strokeStyle = 'rgba(90,200,255,0.85)';
       octx.lineWidth = 2;
@@ -1996,6 +2308,42 @@ window.ObjectTracker = {
       octx.beginPath();
       octx.arc(tip.x * vw, tip.y * vh, 5, 0, Math.PI * 2);
       octx.fill();
+    }
+
+    // pinch-writing stroke trail (drawn like the digit trail but in warning color)
+    if (state.pinchStroke.length > 1) {
+      octx.strokeStyle = 'rgba(255,179,71,0.95)';
+      octx.lineWidth = 4;
+      octx.lineCap = 'round';
+      octx.beginPath();
+      octx.moveTo(state.pinchStroke[0].x * vw, state.pinchStroke[0].y * vh);
+      for (let i = 1; i < state.pinchStroke.length; i++) octx.lineTo(state.pinchStroke[i].x * vw, state.pinchStroke[i].y * vh);
+      octx.stroke();
+      const tip = state.pinchStroke[state.pinchStroke.length - 1];
+      octx.fillStyle = '#ffb347';
+      octx.beginPath();
+      octx.arc(tip.x * vw, tip.y * vh, 6, 0, Math.PI * 2);
+      octx.fill();
+    }
+
+    // gesture hold progress ring
+    if (state.gestHold && state.handLm) {
+      const p = Math.min(1, (performance.now() - state.gestHold.since) / 900);
+      const c = { x: state.handLm[8].x * vw, y: state.handLm[8].y * vh };
+      octx.strokeStyle = '#33e0a1';
+      octx.lineWidth = 4;
+      octx.beginPath();
+      octx.arc(c.x, c.y, 22, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2);
+      octx.stroke();
+    }
+
+    // PIN entry dots on the feed while the pad is open
+    if (state.pinPending) {
+      octx.fillStyle = 'rgba(51,224,161,0.9)';
+      octx.font = 'bold 14px monospace';
+      octx.textAlign = 'center';
+      octx.fillText('●'.repeat(state.pinBuf.length) + '○'.repeat(Math.max(0, Math.max(4, state.pin.length) - state.pinBuf.length)), vw / 2, 24);
+      octx.textAlign = 'left';
     }
 
     // grid
@@ -2075,6 +2423,7 @@ window.ObjectTracker = {
     detect(now);
     if (state.aiDetect && state.aiReady) updateAi(now);
     if (state.digitMode && state.handReady) updateHand(now);
+    if (!state.digitMode && state.gestOn && state.handReady) updateHand(now);
     render(now);
 
     if (clip.recorder && state.clips && video.videoWidth) {
@@ -2102,6 +2451,7 @@ window.ObjectTracker = {
     els.hudMotion.style.color = state.motion ? '#ffb347' : '#33e0a1';
     els.lvlVal.textContent = pct + '%';
     els.meterFill.style.width = pct + '%';
+    els.hudVision.textContent = 'VISION ' + (state.vision || 'normal').toUpperCase() + (state.secArmed ? ' · ARMED' : '');
     updateSparkline(pct, now);
 
     requestAnimationFrame(loop);

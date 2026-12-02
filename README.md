@@ -29,6 +29,7 @@ Then open http://localhost:8300/index.html and press **▶ START TRACKING** (or 
 - **Tactical CV HUD**: motion is clustered into **multiple targets** (up to 6), each tracked with an ID (`TGT #7`), speed read-out, velocity vector, and a fading **velocity trail**.
 - **AI person/object detection**: enable **AI DETECT** to run MediaPipe EfficientDet-Lite0 (fetched once from a CDN) at ~5 Hz — objects are boxed in dashed orange with class + confidence (e.g. `PERSON 92%`).
 - **Zones & tripwires**: draw straight on the feed — **+ TRIPWIRE** (drag a line; counts every crossing with a pip sound and target ID), **+ RESTRICTED ZONE** (drag a rect; repeated "breached!" alerts while occupied), **+ IGNORE MASK** (drag a rect; motion inside is excluded from detection). Zones persist in localStorage across reloads and can be cleared with **CLEAR ZONES**.
+- **Air-control**: when **GESTURES** is on and the system is armed, air-written digits feed a PIN buffer — write the full PIN to disarm without touching the keyboard. **PIN / ARM-DISARM** opens the pad to change the PIN (stored locally, default `1234`).
 - **Vision modes**: NORMAL / NIGHT / THERMAL / EDGE HUD filters, plus a MIRROR toggle and a motion-level sparkline.
 
 ## Controls
